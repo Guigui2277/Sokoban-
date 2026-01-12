@@ -5,9 +5,9 @@
 * @version 1.0
 * @date 14/12/2025
 *
-* Ce programme fait tourner un jeu de sokoban et analyse un fichier saisi par 
-* l'utilisateur contenant des caractères en majuscules ou minuscules afin de déplacer
-* le personnage en fonction de la lettre.
+* Ce programme fait tourner un jeu de sokoban et analyse un fichier saisi par
+* l'utilisateur contenant des caractères en majuscules ou minuscules 
+* afin de déplacer le personnage en fonction de la lettre.
 * 
 *
 */
@@ -28,16 +28,45 @@
 typedef char t_plateau[MAXLIG][MAXLIG];
 typedef char typeDeplacements[MAXDEP];
 
+/*
+    Pour résolver le problème des déplacements complexes et inutiles,
+	nous allons enregistrer les déplacements du joueur dans une structure (pile).
+	À chaque déplacement, on vérifie si la nouvelle position est présente dans la pile.
+	Si c'est le cas, nous verifions si une caisse a été déplacée entre temps.
+	Si aucune caisse n'a été déplacée, nous annulons tous les déplacements jusqu'à
+	la position en question.
+	Si une caisse a été déplacée, nous incluons la position de la caisse dans la pile
+	et continuons le jeu normalement.
+	si la nouvelle position du joueur ET de la caisse sont présentes dans la pile,
+	nous regardons le nombre de caisses déplacées entre les deux positions.
+	Si aucune caisse n'a été déplacée, nous annulons tous les déplacements jusqu'à
+	la position en question.
+	Si une caisse a été déplacée, nous incluons la position de la caisse dans la pile
+	et continuons le jeu normalement.
+*/
+
+typedef struct {
+	t_plateau photo; //copie des positions
+	int posx; // position horizontale du joueur
+	int posy; // position verticale du joueur
+	int nbDepSave; // indice de déplacement de la pile
+} t_image; // sauvegarde de la position du joueur
+
+typedef t_image t_pile[MAXDEP]; // pile des positions du joueur
+
 //Définition de la structure de jeu
 typedef struct{
 	int posx; // position horizontale du joueur
 	int posy; // position verticale du joueur
 	int nbDep; // nombre de déplacements effectués
 	int animation; // nombre de jeu->animations sur l'entête
+	int lecture; // lecture du tableau des déplacements
 	t_plateau plateau; // déclaration du plateau de jeu
 	typeDeplacements historiqueDep; // déclaration du tableau des déplacements
+	typeDeplacements tabOpti; // déclaration du tableau optimisée
+	t_pile copie;
+	int nbImages; // nombre d'images dans la pile
 } t_partie;
-
 
 // Définition des caractères constantes.
 const char CAISSE = '$';
@@ -49,28 +78,30 @@ const char CAISSE_CIBLE = '*';
 const char CASE = ' ';
 
 // Définition des caractères de déplacement
-const char DEP_GAUCHE = 'g';
+const char DEP_GAUCHE = 'q';
 const char DEP_DROITE = 'd';
-const char DEP_HAUT = 'h';
-const char DEP_BAS = 'b';
+const char DEP_HAUT = 'z';
+const char DEP_BAS = 's';
 const char RETOUR = 'u';
-const char CAISSE_GAUCHE = 'G';
+const char CAISSE_GAUCHE = 'Q';
 const char CAISSE_DROITE = 'D';
-const char CAISSE_HAUT = 'H';
-const char CAISSE_BAS = 'B';
+const char CAISSE_HAUT = 'Z';
+const char CAISSE_BAS = 'S';
 
 
 // liste des procédures déclarées
 void chargerPartie(t_plateau plateau, char fichier[]);
 void chargerDeplacements(typeDeplacements t, char fichier[], int * nb);
+void enregistrerDeplacements(typeDeplacements t, int nb, char fic[]);
 void afficher_entete(t_partie *jeu, char fichier[], char deplacements[]);
 void afficher_plateau(t_partie *jeu);
 void chercher_joueur(t_partie *jeu);
-void conditions_dep(t_partie *jeu, int depx, int depy, char touche);
+void conditions_dep(t_partie *jeu, int depx, int depy, char last);
 void deplacer_joueur(t_partie *jeu, int depx, int depy);
 void deplacer_caisse(t_partie *jeu, int depx, int depy, int casx, int casy);
 void annuler_deplacer(t_partie *jeu, char last);
-void Analyse(t_partie *jeu, char fichier[], char deplacements[]);
+bool plateauDoublon(t_plateau plateau1, t_plateau plateau2);
+void analyse(t_partie *jeu, char fichier[], char deplacements[]);
 bool gagner(t_partie *jeu);
 
 /**
@@ -84,8 +115,10 @@ int main(){
 	jeu.posx = 0; // initialisation de la position
 	jeu.posy = 0; 
 	jeu.nbDep = 0; // initialisation du nombre de déplacements
-	jeu.animation = 1;
+	jeu.lecture = 0; // lecture de la première case du tableau
+	jeu.animation = 1; // initialisation du nombre de points
 	int maxTaille; // nombre de caractères dans le tableau des déplacements
+	char choix; // choix de l'utilisateur pour enregistrer la suite optimisée
 	char fichier[TAILLE_FICHIER]; // le nom du fichier de la partie
 	char deplacements[TAILLE_FICHIER]; // le nom du fichier des déplacements
 
@@ -94,7 +127,7 @@ int main(){
 	scanf("%s", fichier); // sélection du fichier de la partie
 	chargerPartie(jeu.plateau, fichier); // charge le fichier du plateau
 	
-	printf("Entrez le nom du fichier de déplacements (ex: niveau1.sok) : ");
+	printf("Entrez le nom du fichier de déplacements (ex: niveau1.dep) : ");
 	scanf("%s", deplacements); // sélection du fichier des déplacements
 	chargerDeplacements(jeu.historiqueDep, deplacements, &maxTaille);
 
@@ -102,23 +135,34 @@ int main(){
 	afficher_entete(&jeu, fichier, deplacements); 
 	afficher_plateau(&jeu);
 	chercher_joueur(&jeu);
-
-	// tant qu'il y a des caisses à déplacer
-	while (jeu.nbDep < maxTaille && !gagner(&jeu)) {
+	jeu.nbImages = 0;
+	jeu.copie[jeu.nbImages].posx = jeu.posx;
+	jeu.copie[jeu.nbImages].posy = jeu.posy;
+	jeu.copie[jeu.nbImages].nbDepSave = 0;
+	for (int lig=0; lig < MAXLIG; lig++) {
+		for (int col=0; col < MAXLIG; col++) {
+			jeu.copie[jeu.nbImages].photo[lig][col] = jeu.plateau[lig][col];
+		}
+	}
+	jeu.nbImages = 1;
+	// tant qu'il y a des caisses à déplacer ou que l'analyse n'est pas terminé
+	while (jeu.lecture < maxTaille && !gagner(&jeu)) {
 		usleep(500000); // pause de 0.25 seconde
-		Analyse(&jeu, fichier, deplacements); //
-		jeu.nbDep++;
+		analyse(&jeu, fichier, deplacements);
 	}
 
 	// affichage des résultats
 	if (gagner(&jeu)) {
-		printf("La suite de déplacements %s est bien une solution pour la partie %s.\n", fichier, deplacements);
-		if (jeu.nbDep < maxTaille){
-			printf("Elle contenait de base %d caractères.\n", maxTaille);
+		printf("La suite de déplacements %s est bien une solution pour le tableau %s\n", fichier, deplacements);
+		// si le nombre de déplacements est inférieur à la taille du fichier
+		printf("La partie contient initialement %d caractères.\n", maxTaille);
+			printf("Après optimisation, elle contient %d caractères.\n", jeu.nbDep);
+				enregistrerDeplacements(jeu.tabOpti, jeu.nbDep, "save_guillaume.dep");
+				printf("Fichier enregistré sous le nom save_guillaume.dep\n");
+			
 		}
-		printf("La partie contient actuellement %d déplacements.\n", jeu.nbDep);
-	} 
-	
+
+	// si au moins une caisse n'est pas sur la cible
 	else {
 		printf("La suite de déplacements %s N'EST PAS une solution pour la partie %s! \n", fichier, deplacements);
 	}
@@ -184,31 +228,27 @@ void chargerDeplacements(typeDeplacements t, char fichier[], int * nb){
 }
 
 /**
-* @brief enregistre les caractères de chaque ligne et colonne de la partie
-* @param plateau type : tableau, entrée/sortie, importe le tableau de jeu
-* @param fichier type : entier, entrée, fichier de la partie chargée
-* @return résultat : affichage du plateau
+* @brief enregistre les déplacements
+* @param t type : tableau entrée/sortie importe le tableau des déplacements
+* @param nb type : entier entrée nombre de cases (déplacements faits)
+* @param fic type : chaine entrée fichier d'enregistrement
+* @return résultat : fichier des déplacements créé
 */
 
-void enregistrerPartie(t_plateau plateau, char fichier[]){
+void enregistrerDeplacements(typeDeplacements t, int nb, char fic[]){
     FILE * f;
-    char finDeLigne='\n';
-	int TAILLE = 12;
 
-
-    f = fopen(fichier, "w");
-    for (int ligne=0 ; ligne<TAILLE ; ligne++){
-        for (int colonne=0 ; colonne<TAILLE ; colonne++){
-            fwrite(&plateau[ligne][colonne], sizeof(char), 1, f);
-        }
-        fwrite(&finDeLigne, sizeof(char), 1, f);
-    }
+    f = fopen(fic, "w");
+    fwrite(t,sizeof(char), nb, f);
     fclose(f);
 }
+
 
 /**
 * @brief affiche les information du jeu
 * @param plateau type : tableau, entrée/sortie, importe le tableau de jeu
+* @param nbDep type : entier, entrée/sortie, importe le nombre de déplacements
+* @param lecture type : entier, entrée/sortie, nombre de caractères lus
 * @param fichier type : entier, entrée, fichier de la partie chargée
 * @param deplacements type : entier, entrée, fichier des déplacements
 * @param animation : entier, entrée, affiche une animation de 1 à 3 points
@@ -217,7 +257,8 @@ void enregistrerPartie(t_plateau plateau, char fichier[]){
 
 void afficher_entete(t_partie *jeu, char fichier[], char deplacements[]){
 
-    // Gestion du cycle
+
+    // Gestion du cycle de l'animation
     if (jeu->animation > 3) {
         jeu->animation = 1;
     }
@@ -225,7 +266,8 @@ void afficher_entete(t_partie *jeu, char fichier[], char deplacements[]){
 	system("clear");
 	printf(" Nom de la partie : %s\n\n", fichier);
 	printf(" Nom du fichier de déplacements : %s\n\n", deplacements);
-	printf(" Nombre de déplacement : %d\n\n", jeu->nbDep);
+	printf(" Nombre de déplacements enregistrées : %d\n\n", jeu->nbDep);
+	printf(" Nombre de caractères lus : %d\n\n", jeu->lecture);
 
 	if (jeu->animation == 1){
 		printf(" Analyse en cours.\n\n");
@@ -291,13 +333,13 @@ void chercher_joueur(t_partie *jeu){
 * @param plateau type : tableau, entrée/sortie, importe le tableau de jeu
 * @param historiqueDep type : tableau, entrée/sortie, importe le tableau des
 	déplacements.
-* @param posy type : entier, entrée, position verticale du joueur
-* @param posx type : entier, entrée, position horizontale du joueur
+* @param nbDep type : entier, entrée/sortie, nombre de déplacements effectués
+* @param posy type : entier, entrée/sortie, position verticale du joueur
+* @param posx type : entier, entrée/sortie, position horizontale du joueur
 * @param depx type : entier, entrée, case de destination horizontale ou
 	position de la caisse
 * @param depy type : entier, entrée, case de destination verticale
 	ou position de la caisse
-* @param nbDep type : entier, entrée/sortie, nombre de déplacements effectués
 * @param last type : caractère, entrée, dernier caractère de déplacement
 * @return résultat : déplacement ou non dans le plateau
 */
@@ -323,11 +365,23 @@ void conditions_dep(t_partie *jeu, int depx, int depy, char last){
 				(jeu->plateau[casx][casy] != CAISSE_CIBLE)) {
 				deplacer_caisse(jeu, depx, depy, casx, casy);
 				deplacer_joueur(jeu, depx, depy);
+				jeu->tabOpti[jeu->nbDep] = last;
+				jeu->nbDep++;// il va faloir identifier sur cette partie
 			}
 		}
 		// Uniquement les déplacements du joueur
-		else {
+		else{
 			deplacer_joueur(jeu, depx, depy);
+			jeu->tabOpti[jeu->nbDep] = last;
+			if (last == DEP_HAUT && jeu->tabOpti[jeu->nbDep-1] != DEP_BAS ||
+				last == DEP_BAS && jeu->tabOpti[jeu->nbDep-1] != DEP_HAUT ||
+				last == DEP_GAUCHE && jeu->tabOpti[jeu->nbDep-1] != DEP_DROITE ||
+				last == DEP_DROITE && jeu->tabOpti[jeu->nbDep-1] != DEP_GAUCHE) {
+				jeu->nbDep++; // il va faloir identifier sur cette partie
+			}
+			else {
+				jeu->nbDep--; // annulation du déplacement
+			}
 		}
 	}
 }
@@ -335,10 +389,10 @@ void conditions_dep(t_partie *jeu, int depx, int depy, char last){
 /**
 * @brief introduit les conditions de déplacement du joueur
 * @param plateau type : tableau, entrée/sortie, importe le tableau de jeu
+* @param posy type : entier, entrée/sortie, position verticale du joueur
+* @param posx type : entier, entrée/sortie, position horizontale du joueur
 * @param depx type : entier, entrée, case de déplacement horizontale joueur
 * @param depy type : entier, entrée, case de déplacement verticale joueur
-* @param casx type : entier, entrée/sortie, case de déplacement horizontale caisse
-* @param casy type : entier, entrée/sortie, case de déplacement verticale caisse
 * @return résultat : le joueur peut/peut pas se déplacer
 */
 
@@ -409,20 +463,9 @@ void annuler_deplacer(t_partie *jeu, char last){
 	int casy; 
 	int ancienx; // ancienne case de la caisse
 	int ancieny; 
-	int undoCase = 0; // case précédente
-	int retour = 1; // retour du dernier déplacement
-
-	// tant que le caractère correspond à un retour
-	while(last == 'u'){
-		undoCase++; // observation du caractère précédent
-		last = jeu->historiqueDep[jeu->nbDep-undoCase]; // stocke le caractère précédent
-		if (last == 'u'){ // si la case précédente est toujours un retour
-			retour = retour + 2; // dernier déplacement potentiel
-		}
-	}
 
 	// incrémentation du dernier déplacement effectué
-	last = jeu->historiqueDep[jeu->nbDep-retour];
+	last = jeu->tabOpti[jeu->nbDep-1];
 
 	if (last == DEP_HAUT || last == CAISSE_HAUT) {
 		depx++; // déplacement vers le Haut
@@ -440,9 +483,7 @@ void annuler_deplacer(t_partie *jeu, char last){
 	casx = jeu->posx;
 	casy = jeu->posy;
 	// changement de position du caractère
-	if (jeu->plateau[depx][depy] != MUR){
 	deplacer_joueur(jeu, depx, depy);
-	}
 	// si les anciens déplacements correspondent à celui d'une caisse
 	if (last == CAISSE_HAUT || last == CAISSE_BAS ||
 		last == CAISSE_GAUCHE || last == CAISSE_DROITE) {
@@ -459,39 +500,67 @@ void annuler_deplacer(t_partie *jeu, char last){
 		//déplacement de la caisse
 		deplacer_caisse(jeu, ancienx, ancieny, casx, casy);
 	}
+	if (jeu->nbDep > 0){
+		jeu->nbDep--;
+	}
+}
+
+/**
+* @brief cette fonction vérifie si deux plateaux sont identiques
+* @param plateau1 type : tableau, entrée/sortie, importe la copie de tableau
+* @param plateau2 type : tableau, entrée/sortie, importe le tableau initiale
+* @return résultat : retourne vrai si les deux plateaux sont identiques
+*/
+
+bool plateauDoublon(t_plateau plateau1, t_plateau plateau2){
+	bool doublon = true;
+	for (int lig=0; lig < MAXLIG; lig++) {
+		for (int col=0; col < MAXLIG; col++) {
+			if (plateau1[lig][col] != plateau2[lig][col]) {
+				doublon = false;
+			}
+		}
+	}
+	return doublon;
+}
+
+void verificationDoublon(){
+	int IndiceDoublon = -1
+	if 
 }
 
 /**
 * @brief cette procédure contient les touches et conditions pour Analyse.
 * @param plateau type : tableau, entrée/sortie, importe le tableau de jeu
+* @param lecture type : entier, entrée/sortie, nombre de caractères lus
 * @param historiqueDep type : tableau, entrée/sortie, importe le 
 	tableau des déplacements
 * @param posx type : entier, entrée/sortie, position verticale du joueur
 * @param posy type : entier, entrée/sortie, position horizontale du joueur
 * @param nbDep type : entier, entrée/sortie, nombre de déplacements
 * @param fichier type : chaine, entrée, fichier de sauvegarde
-* @return résultat : permet de Analyse au jeu
+* @param deplacement type : chaine, entrée, fichier des déplacements à faire.
+* @return résultat : permet l'Analyse du fichier sur le jeu
 */
 
-void Analyse(t_partie *jeu, char fichier[], char deplacements[]){
-
+void analyse(t_partie *jeu, char fichier[], char deplacements[]){
 
 	char last; // caractère des déplacements du joueur
 	int depx = jeu->posx;  // case de déplacement du joueur
 	int depy = jeu->posy;
 
 	// scan du caractère du tableau des déplacements
-	last = jeu->historiqueDep[jeu->nbDep];
+	last = jeu->historiqueDep[jeu->lecture];
 	last = tolower(last); // conversion en minuscule
 	// déplacement selon le caractère scanné
 		switch (last) {
-			case 'h' :
+			case 'z' :
 				depx--; // déplacement vers le Haut
 				break;
-			case 'b' :
+			case 'q' :
 				depx++; // déplacement vers le Bas
 				break;
-			case 'g' :
+			case 's' :
 				depy--; // déplacement à Droite
 				break;
 			case 'd' :
@@ -499,24 +568,54 @@ void Analyse(t_partie *jeu, char fichier[], char deplacements[]){
 				break;
 			case 'u' :
 				annuler_deplacer(jeu, last); 
-				break;
+			break;
 			default:
 				break;
 		}
 
-		
 		// si les caractères sont celles de déplacements on utilise les conditions
-		if (last == 'd' || last == 'b' ||
-			last == 'h' || last == 'g'){
+		if (last == DEP_DROITE || last == DEP_BAS ||
+			last == DEP_HAUT || last == DEP_GAUCHE){
 			// si la case de déplacement correspond à une caisse ou une caisse sur cible
 			if (jeu->plateau[depx][depy] == CAISSE ||
 				jeu->plateau[depx][depy] == CAISSE_CIBLE) {
 				last = toupper(last); // conversion en majuscule
 			}
 			conditions_dep(jeu, depx, depy, last);
+
+			int IndiceDoublon = -1; // indice du doublon dans la pile
+			// vérification des doublons dans la pile
+			for (int img=0; img < jeu->nbImages; img++) {
+				if (jeu->copie[img].posx == jeu->posx &&
+					jeu->copie[img].posy == jeu->posy) { // pour éviter une surcharge du processeur
+					if (plateauDoublon(jeu->copie[img].photo, jeu->plateau)) {
+						IndiceDoublon = img; // indice du doublon trouvé
+					}
+				}
+			}
+
+			// si un doublon est trouvé
+			if (IndiceDoublon != -1) {
+				// si aucune caisse n'a été déplacée entre temps
+				jeu->nbDep = jeu->copie[IndiceDoublon].nbDepSave;
+				jeu->nbImages = IndiceDoublon + 1; // remise à jour de la pile
+			}
+			else {
+				// sauvegarde de la position dans la pile
+				jeu->copie[jeu->nbImages].posx = jeu->posx;
+				jeu->copie[jeu->nbImages].posy = jeu->posy;
+				jeu->copie[jeu->nbImages].nbDepSave = jeu->nbDep;
+
+				for (int lig=0; lig < MAXLIG; lig++) {
+					for (int col=0; col < MAXLIG; col++) {
+						jeu->copie[jeu->nbImages].photo[lig][col] = jeu->plateau[lig][col];
+					}
+				}
+				jeu->nbImages++;
 			}
 		
-		
+		}
+		jeu->lecture++; // lecture du caractère suivant
 		system("clear");
 		afficher_entete(jeu, fichier, deplacements);
 		afficher_plateau(jeu);
