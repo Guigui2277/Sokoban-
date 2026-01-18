@@ -1,9 +1,9 @@
 /**
 * @file sokoban.c
-* @brief Programme qui déplace le sokoban en fonction d'un caractère 
+* @brief Programme qui optimise les déplacements du sokoban
 * @author Guillaume ANTOINES, Yanis RAULO
-* @version 1.0
-* @date 14/12/2025
+* @version 2.0
+* @date 18/01/2025
 *
 * Ce programme fait tourner un jeu de sokoban et analyse un fichier saisi par
 * l'utilisateur contenant des caractères en majuscules ou minuscules 
@@ -41,14 +41,12 @@ typedef char typeDeplacements[MAXDEP];
 	nous regardons le nombre de caisses déplacées entre les deux positions.
 	Si aucune caisse n'a été déplacée, nous annulons tous les déplacements jusqu'à
 	la position en question.
-	Si une caisse a été déplacée, nous incluons la position de la caisse dans la pile
-	et continuons le jeu normalement.
 */
 
 typedef struct {
 	t_plateau photo; //copie des positions
-	int posx; // position horizontale du joueur
-	int posy; // position verticale du joueur
+	int posx; // position horizontale du joueur dans copie
+	int posy; // position verticale du joueur dans copie
 	int nbDepSave; // indice de déplacement de la pile
 } t_image; // sauvegarde de la position du joueur
 
@@ -59,12 +57,14 @@ typedef struct{
 	int posx; // position horizontale du joueur
 	int posy; // position verticale du joueur
 	int nbDep; // nombre de déplacements effectués
+	//int nbDep2; // nombre de déplacements méthode mcqueen
 	int animation; // nombre de jeu->animations sur l'entête
 	int lecture; // lecture du tableau des déplacements
 	t_plateau plateau; // déclaration du plateau de jeu
 	typeDeplacements historiqueDep; // déclaration du tableau des déplacements
 	typeDeplacements tabOpti; // déclaration du tableau optimisée
-	t_pile copie;
+	//typeDeplacements tabOpti2; // déclaration du tableau pour méthode mcqueen
+	t_pile copie; // pile du plateau copié
 	int nbImages; // nombre d'images dans la pile
 } t_partie;
 
@@ -101,6 +101,9 @@ void deplacer_joueur(t_partie *jeu, int depx, int depy);
 void deplacer_caisse(t_partie *jeu, int depx, int depy, int casx, int casy);
 void annuler_deplacer(t_partie *jeu, char last);
 bool plateauDoublon(t_plateau plateau1, t_plateau plateau2);
+void verificationDoublon(t_partie * jeu);
+void raccourci(t_partie * jeu, char last);
+bool mcqueen(t_partie * jeu);
 void analyse(t_partie *jeu, char fichier[], char deplacements[]);
 bool gagner(t_partie *jeu);
 
@@ -118,7 +121,6 @@ int main(){
 	jeu.lecture = 0; // lecture de la première case du tableau
 	jeu.animation = 1; // initialisation du nombre de points
 	int maxTaille; // nombre de caractères dans le tableau des déplacements
-	char choix; // choix de l'utilisateur pour enregistrer la suite optimisée
 	char fichier[TAILLE_FICHIER]; // le nom du fichier de la partie
 	char deplacements[TAILLE_FICHIER]; // le nom du fichier des déplacements
 
@@ -132,10 +134,10 @@ int main(){
 	chargerDeplacements(jeu.historiqueDep, deplacements, &maxTaille);
 
 	system("clear");
-	afficher_entete(&jeu, fichier, deplacements); 
-	afficher_plateau(&jeu);
+	// afficher_entete(&jeu, fichier, deplacements); 
+	// afficher_plateau(&jeu);
 	chercher_joueur(&jeu);
-	jeu.nbImages = 0;
+	jeu.nbImages = 0; //nbImage enregistre le tableau du début
 	jeu.copie[jeu.nbImages].posx = jeu.posx;
 	jeu.copie[jeu.nbImages].posy = jeu.posy;
 	jeu.copie[jeu.nbImages].nbDepSave = 0;
@@ -147,24 +149,31 @@ int main(){
 	jeu.nbImages = 1;
 	// tant qu'il y a des caisses à déplacer ou que l'analyse n'est pas terminé
 	while (jeu.lecture < maxTaille && !gagner(&jeu)) {
-		usleep(500000); // pause de 0.25 seconde
 		analyse(&jeu, fichier, deplacements);
 	}
 
 	// affichage des résultats
 	if (gagner(&jeu)) {
 		printf("La suite de déplacements %s est bien une solution pour le tableau %s\n", fichier, deplacements);
-		// si le nombre de déplacements est inférieur à la taille du fichier
 		printf("La partie contient initialement %d caractères.\n", maxTaille);
-			printf("Après optimisation, elle contient %d caractères.\n", jeu.nbDep);
-				enregistrerDeplacements(jeu.tabOpti, jeu.nbDep, "save_guillaume.dep");
-				printf("Fichier enregistré sous le nom save_guillaume.dep\n");
-			
+		//	if (mcqueen(jeu)){
+		// 	printf("Après optimisation, elle contient %d caractères.\n", jeu.nbDep2);
+		// 	enregistrerDeplacements(jeu.tabOpti2, jeu.nbDep2, "save_guillaume.dep");
+		// }
+		// else{
+		if (jeu.nbDep < maxTaille){
+		printf("Après optimisation, elle contient %d caractères.\n", jeu.nbDep);
+		enregistrerDeplacements(jeu.tabOpti, jeu.nbDep, "save_guillaume.dep");
+		printf("Fichier enregistré sous le nom save_guillaume.dep\n");
 		}
+	// }
+			
+	}
 
 	// si au moins une caisse n'est pas sur la cible
 	else {
 		printf("La suite de déplacements %s N'EST PAS une solution pour la partie %s! \n", fichier, deplacements);
+
 	}
 	return EXIT_SUCCESS;
 }
@@ -373,15 +382,7 @@ void conditions_dep(t_partie *jeu, int depx, int depy, char last){
 		else{
 			deplacer_joueur(jeu, depx, depy);
 			jeu->tabOpti[jeu->nbDep] = last;
-			if (last == DEP_HAUT && jeu->tabOpti[jeu->nbDep-1] != DEP_BAS ||
-				last == DEP_BAS && jeu->tabOpti[jeu->nbDep-1] != DEP_HAUT ||
-				last == DEP_GAUCHE && jeu->tabOpti[jeu->nbDep-1] != DEP_DROITE ||
-				last == DEP_DROITE && jeu->tabOpti[jeu->nbDep-1] != DEP_GAUCHE) {
-				jeu->nbDep++; // il va faloir identifier sur cette partie
-			}
-			else {
-				jeu->nbDep--; // annulation du déplacement
-			}
+			jeu->nbDep++; // il va faloir identifier sur cette partie
 		}
 	}
 }
@@ -512,21 +513,165 @@ void annuler_deplacer(t_partie *jeu, char last){
 * @return résultat : retourne vrai si les deux plateaux sont identiques
 */
 
+//FONCTION A APPELER SEULEMENT LORSQUE IMPORTANT (consommation ++)
 bool plateauDoublon(t_plateau plateau1, t_plateau plateau2){
 	bool doublon = true;
 	for (int lig=0; lig < MAXLIG; lig++) {
 		for (int col=0; col < MAXLIG; col++) {
-			if (plateau1[lig][col] != plateau2[lig][col]) {
-				doublon = false;
+			if (plateau1[lig][col] == CAISSE || plateau1[lig][col] == CAISSE_CIBLE ||
+				plateau2[lig][col] == CAISSE || plateau2[lig][col] == CAISSE_CIBLE){
+				if (plateau1[lig][col] != plateau2[lig][col]) {
+					doublon = false;
+				}
 			}
 		}
 	}
 	return doublon;
 }
 
-void verificationDoublon(){
-	int IndiceDoublon = -1
-	if 
+/**
+* @brief permet de vérifier et d'annuler les boucles de déplacements
+* @param plateau type : tableau, entrée/sortie, importe le tableau de jeu
+* @param posx type : entier, entrée/sortie, position verticale du joueur
+* @param posy type : entier, entrée/sortie, position horizontale du joueur
+* @param nbImages type : entier, entrée/sortie, nombre d'images enregistrées
+* @param nbDep type : entier, entrée/sortie, nombre de déplacements optimisés
+* @param copie type : tab-structure, entrée/sortie, pile d'enregistrement
+* @param nbDepSave type : entier, entrée/sortie, indice de l'enregistrement
+* @param photo type : tableau, entrée/sortie, plateau enregistrée
+* @return résultat : Annulation des déplacements si boucle
+*/
+
+/* Méthode des panneaux : sokoban va poser à chaque déplacement un panneau 
+indiquant son passage. S'il repasse sur ce même chemin et que le plateau
+n'a pas changé de statut, tous les panneaux qu'il à posé avant de retourner
+sur celui qu'il à déjà posée tombent. */
+
+void verificationDoublon(t_partie * jeu){
+	int enregistreIndice = -1;
+	for (int img = 0; img< jeu->nbImages; img++){
+		if(jeu->copie[img].posx == jeu->posx && 
+			jeu->copie[img].posy == jeu->posy){
+			if (plateauDoublon(jeu->copie[img].photo, jeu->plateau)){
+				enregistreIndice = img;
+			}
+		}
+	}
+
+	// si il y a détection de 2 positions sur une case
+	if (enregistreIndice != -1){
+		jeu->nbDep = jeu->copie[enregistreIndice].nbDepSave;
+		jeu->nbImages = enregistreIndice + 1;
+	}
+	else{
+		// sauvegarde de la position dans la pile
+		jeu->copie[jeu->nbImages].posx = jeu->posx;
+		jeu->copie[jeu->nbImages].posy = jeu->posy;
+		jeu->copie[jeu->nbImages].nbDepSave = jeu->nbDep;
+		
+		for (int lig=0; lig < MAXLIG; lig++) {
+			for (int col=0; col < MAXLIG; col++) {
+				jeu->copie[jeu->nbImages].photo[lig][col] = jeu->plateau[lig][col];
+			}
+		}
+		jeu->nbImages++;
+	}
+}
+
+/**
+* @brief permet de vérifier et d'annuler les boucles de déplacements
+* @param plateau type : tableau, entrée/sortie, importe le tableau de jeu
+* @param posx type : entier, entrée/sortie, position verticale du joueur
+* @param posy type : entier, entrée/sortie, position horizontale du joueur
+* @param nbImages type : entier, entrée/sortie, nombre d'images enregistrées
+* @param nbDep type : entier, entrée/sortie, nombre de déplacements optimisés
+* @param copie type : tab-structure, entrée/sortie, pile d'enregistrement
+* @param nbDepSave type : entier, entrée/sortie, indice de l'enregistrement
+* @return résultat : Annulation des déplacements si boucle
+*/
+
+/*Méthode : haki de l'observation
+Quand sokoban se déplace, nous lui donnons la possibilité d'observer
+les panneaux qu'il à posés sur son chemin (Images). Si une cordonnée ligne où
+colonne correspond à nos cordonnées, nous observons si une caisse n'a pas été 
+bougée.*/
+
+void raccourci(t_partie * jeu, char last){
+	bool passer; // vérifier la validité du scan
+	char stockChar; // stocke le charactère avant validation
+	int gain; // déplacements gagnées
+	int maxGain = 0; // le meilleur déplacement obtenu
+	int scanDep; // scan les cases vérifiés 
+	int saveScan = 0; // meilleur scan possible
+	int position; // nombre de positions avancées
+	int enregistreIndice = -1; // indice de l'optimisation
+	for(int img = 0; img < jeu->nbImages; img++){
+		scanDep = 0;
+		passer = false;
+		if(jeu->copie[img].posx == jeu->posx){
+			position = jeu->posy;
+			passer = true;
+			while (position != jeu->copie[img].posy && passer != false){
+				if (position < jeu->copie[img].posy){
+					position++;
+					stockChar = 'q';
+				}
+				else if (position > jeu->copie[img].posy){
+					position--;
+					stockChar = 'd';
+				}
+				if (jeu->plateau[jeu->posx][position] == CAISSE ||
+					jeu->plateau[jeu->posx][position] == CAISSE_CIBLE ||
+					jeu->plateau[jeu->posx][position] == MUR){
+						passer = false;
+					}
+				scanDep++; //nombre de caractères à écrire
+			}
+		}
+			
+		else if(jeu->copie[img].posy == jeu->posy){
+			position = jeu->posx;
+			passer = true;
+			while (position != jeu->copie[img].posx && passer != false){
+				if (position < jeu->copie[img].posx){
+					position++;
+					stockChar = 'z';
+				}
+				else if (position > jeu->copie[img].posx){
+					position--;
+					stockChar = 's';
+				}
+				if (jeu->plateau[position][jeu->posy] == CAISSE ||
+					jeu->plateau[position][jeu->posy] == CAISSE_CIBLE ||
+					jeu->plateau[position][jeu->posy] == MUR){
+						passer = false; // on arrête le scan (optimisation)
+					}
+				scanDep++; //scan du nombre de déplacements a enregistrer
+			}
+		}
+
+		// optimisation du temps CPU/observation si aucun changement de statut
+		if (passer == true) {
+			passer = plateauDoublon(jeu->copie[img].photo,jeu->plateau);
+			gain = (jeu->nbDep - jeu->copie[img].nbDepSave) - scanDep;
+			if(gain > maxGain && passer == true){ // nous prenons la meilleure opti
+				maxGain = gain;
+				enregistreIndice = img;
+				saveScan = scanDep;
+				last = stockChar;
+			}
+		}
+	}
+
+	// si une image a été validée au moins une fois
+	if(enregistreIndice != -1){
+		jeu->nbDep = jeu->copie[enregistreIndice].nbDepSave;
+		jeu->nbImages = enregistreIndice + 1;
+		for (int ecrire = 0; ecrire < saveScan; ecrire++){
+			jeu->tabOpti[jeu->nbDep] = last;
+			jeu->nbDep++;
+		}
+	}
 }
 
 /**
@@ -557,14 +702,14 @@ void analyse(t_partie *jeu, char fichier[], char deplacements[]){
 			case 'z' :
 				depx--; // déplacement vers le Haut
 				break;
-			case 'q' :
+			case 's' :
 				depx++; // déplacement vers le Bas
 				break;
-			case 's' :
-				depy--; // déplacement à Droite
+			case 'q' :
+				depy--; // déplacement à Gauche
 				break;
 			case 'd' :
-				depy++; // déplacement à Gauche
+				depy++; // déplacement à Droite
 				break;
 			case 'u' :
 				annuler_deplacer(jeu, last); 
@@ -582,43 +727,14 @@ void analyse(t_partie *jeu, char fichier[], char deplacements[]){
 				last = toupper(last); // conversion en majuscule
 			}
 			conditions_dep(jeu, depx, depy, last);
-
-			int IndiceDoublon = -1; // indice du doublon dans la pile
-			// vérification des doublons dans la pile
-			for (int img=0; img < jeu->nbImages; img++) {
-				if (jeu->copie[img].posx == jeu->posx &&
-					jeu->copie[img].posy == jeu->posy) { // pour éviter une surcharge du processeur
-					if (plateauDoublon(jeu->copie[img].photo, jeu->plateau)) {
-						IndiceDoublon = img; // indice du doublon trouvé
-					}
-				}
-			}
-
-			// si un doublon est trouvé
-			if (IndiceDoublon != -1) {
-				// si aucune caisse n'a été déplacée entre temps
-				jeu->nbDep = jeu->copie[IndiceDoublon].nbDepSave;
-				jeu->nbImages = IndiceDoublon + 1; // remise à jour de la pile
-			}
-			else {
-				// sauvegarde de la position dans la pile
-				jeu->copie[jeu->nbImages].posx = jeu->posx;
-				jeu->copie[jeu->nbImages].posy = jeu->posy;
-				jeu->copie[jeu->nbImages].nbDepSave = jeu->nbDep;
-
-				for (int lig=0; lig < MAXLIG; lig++) {
-					for (int col=0; col < MAXLIG; col++) {
-						jeu->copie[jeu->nbImages].photo[lig][col] = jeu->plateau[lig][col];
-					}
-				}
-				jeu->nbImages++;
-			}
-		
+			verificationDoublon(jeu); // Méthode des panneaux
+			raccourci(jeu, last); // Méthode du haki
 		}
+		
 		jeu->lecture++; // lecture du caractère suivant
-		system("clear");
-		afficher_entete(jeu, fichier, deplacements);
-		afficher_plateau(jeu);
+		// system("clear");
+		// afficher_entete(jeu, fichier, deplacements);
+		// afficher_plateau(jeu);
 }
 
 
@@ -644,3 +760,62 @@ bool gagner (t_partie *jeu) {
 	}
 	return win;
 }
+
+/*Méthode flash mcqueen :
+si nos déplacements sont valides, nous allons lancer une procédure qui va 
+créer un raccourci jusqu'à notre position 0. si une caisse entrave notre 
+déplacement, nous allons utiliser un undo de MAJ afin de la faire reculer, 
+la contourner et enfin une nouvelle fois un undo pour la remettre à sa place.*/
+
+// bool mcqueen(t_partie * jeu){
+// 	bool passer = false; // vérifier la validité du scan
+// 	char stockChar; // stocke le charactère avant validation
+// 	int scanDep; // scan les cases vérifiés 
+// 	int scanx = jeu->posx; // nombre de positions avancées
+// 	int scany = jeu->posy; // nombre de positions avancées
+// 	int enregistreIndice = -1; // indice de l'optimisation
+// 	jeu->nbDep2 = 0;
+// 	jeu->tabOpti2[0] = jeu->tabOpti[jeu->nbImages];
+	
+// 	while(scanx != jeu->copie[0].posx && scany != jeu->copie[0].posy){
+// 		// La position initiale est en haut a gauche
+// 		if (scanx <= jeu->copie[0].posx && scany <= jeu->copie[0].posy){
+// 			if (scanx > scany){
+// 				scanx++;
+// 				// il faudra que j'utilise le haki ici
+// 			}
+// 			else if (scanx < scany){
+// 				scany++;
+// 			}
+
+// 		}
+// 		// La position initiale est en bas a droite
+// 		else if (scanx >= jeu->copie[0].posx && scany >= jeu->copie[0].posy){
+// 			if (scanx > scany){
+// 				scanx--;
+// 			}
+// 			else if (scanx < scany){
+
+// 			}
+// 		}
+// 		// La position initiale est en bas a gauche
+// 		else if (scanx >= jeu->copie[0].posx && scany <= jeu->copie[0].posy){
+// 			if (scanx > scany){
+// 				scanx--;
+// 			}
+// 			else if (scanx < scany){
+
+// 			}
+// 		}
+// 		// La position initiale est en haut a droite
+// 		else if (scanx <= jeu->copie[0].posx && scany >= jeu->copie[0].posy){
+// 			if (scanx > scany){
+// 				scanx++;
+// 			}
+// 			else if (scanx < scany){
+
+// 			}
+// 		}
+
+// 	}
+// }
