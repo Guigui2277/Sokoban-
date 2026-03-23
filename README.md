@@ -1,1 +1,1 @@
-.
+Ce programme éxecute un jeu de sokoban optimisé qui prend en compte un fichier de caractères et l'optimise afin de le délivrer sans déplacements inutiles tels que des boucles, des détours inutiles ou un chemin plus long au détriment d'un plus court.
